@@ -1,9 +1,10 @@
 package pi_subagents
 
 import (
+	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -19,8 +20,8 @@ import (
 // Safety of the running addition (review rev-port-popular-5): how a child is started, what it inherits, how many run, how
 // deep they nest, what comes back and what happens when the call is cancelled. The port's own tests, written before the code.
 
-// TestMain lets the test binary stand in for a child pig (PISUB_HELPER=1): it reads its prompt from stdin and answers
-// with what the PISUB_* variables say, so the real runner is tested against a real process.
+// TestMain lets the test binary stand in for a child pig (PISUB_HELPER=1): it answers the RPC commands it reads on
+// stdin with what the PISUB_* variables say, so the real runner is tested against a real process.
 func TestMain(m *testing.M) {
 	if os.Getenv("PISUB_HELPER") == "1" {
 		helperChild()
@@ -39,6 +40,10 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// helperChild stands in for `pig --mode rpc`: it answers the commands it reads on stdin with the records the protocol
+// defines, and the PISUB_* variables decide what its run does — its answer (PISUB_ECHO_STDIN, PISUB_OUT,
+// PISUB_REPEAT), its stderr (PISUB_ERR), how long it takes (PISUB_SLEEP) and how it ends (PISUB_EXIT: a non-zero code
+// ends the child before its run settles, which is how a child that dies mid-run looks to the runner).
 func helperChild() {
 	if os.Getenv("PISUB_IGNORE_TERM") == "1" {
 		signal.Ignore(syscall.SIGTERM)
@@ -46,21 +51,58 @@ func helperChild() {
 	if p := os.Getenv("PISUB_PIDFILE"); p != "" {
 		_ = os.WriteFile(p, []byte(strconv.Itoa(os.Getpid())), 0o644)
 	}
-	if os.Getenv("PISUB_ECHO_STDIN") == "1" {
-		in, _ := io.ReadAll(os.Stdin)
-		fmt.Fprint(os.Stdout, "stdin:"+string(in))
+	repeats, _ := strconv.Atoi(os.Getenv("PISUB_REPEAT"))
+	if repeats == 0 {
+		repeats = 1
 	}
-	n, _ := strconv.Atoi(os.Getenv("PISUB_REPEAT"))
-	if n == 0 {
-		n = 1
+	answer := strings.Repeat(os.Getenv("PISUB_OUT"), repeats)
+	echo := os.Getenv("PISUB_ECHO_STDIN") == "1"
+	stderr := os.Getenv("PISUB_ERR")
+	sleepSeconds, _ := strconv.Atoi(os.Getenv("PISUB_SLEEP"))
+	exitCode, _ := strconv.Atoi(os.Getenv("PISUB_EXIT"))
+
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		var command struct {
+			ID      string `json:"id"`
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &command) != nil || command.ID == "" {
+			continue
+		}
+		if command.Type != "prompt" {
+			writeHelperRecord(map[string]any{"id": command.ID, "type": "response", "command": command.Type, "success": true, "data": map[string]any{}})
+			continue
+		}
+		text := answer
+		if echo {
+			text = "stdin:" + command.Message + text
+		}
+		writeHelperRecord(map[string]any{"id": command.ID, "type": "response", "command": "prompt", "success": true, "data": map[string]any{"disposition": "started"}})
+		if stderr != "" {
+			fmt.Fprint(os.Stderr, stderr)
+		}
+		if sleepSeconds > 0 {
+			time.Sleep(time.Duration(sleepSeconds) * time.Second)
+		}
+		writeHelperRecord(map[string]any{"type": "agent_start"})
+		writeHelperRecord(map[string]any{"type": "message_end", "message": map[string]any{
+			"role": "assistant", "stopReason": "stop",
+			"content": []any{map[string]any{"type": "text", "text": text}},
+		}})
+		if exitCode != 0 {
+			os.Exit(exitCode) // the child dies with its answer streamed and its run unsettled
+		}
+		writeHelperRecord(map[string]any{"type": "agent_end", "messages": []any{}})
+		writeHelperRecord(map[string]any{"type": "agent_settled", "aborted": false})
 	}
-	fmt.Fprint(os.Stdout, strings.Repeat(os.Getenv("PISUB_OUT"), n))
-	fmt.Fprint(os.Stderr, os.Getenv("PISUB_ERR"))
-	if s, _ := strconv.Atoi(os.Getenv("PISUB_SLEEP")); s > 0 {
-		time.Sleep(time.Duration(s) * time.Second)
-	}
-	code, _ := strconv.Atoi(os.Getenv("PISUB_EXIT"))
-	os.Exit(code)
+	// stdin closed: rpc mode shuts down here.
+}
+
+// writeHelperRecord is one JSONL record on the child's stdout, which in rpc mode is the protocol.
+func writeHelperRecord(record map[string]any) {
+	_ = json.NewEncoder(os.Stdout).Encode(record)
 }
 
 func helperRequest(t *testing.T, stdin string, env ...string) childRequest {
@@ -117,9 +159,9 @@ func TestTaskTravelsOnStdin(t *testing.T) {
 func TestThinkingSuffixOfModelOverrideWins(t *testing.T) {
 	// The schema: "Suffix :off/minimal/low/medium/high/xhigh/max overrides agent thinking default."
 	a := &AgentConfig{Name: "a", Thinking: "high", SystemPromptMode: "replace"}
-	eq(t, buildChildArgs(a, "prov/m:low"), []string{"--print", "--model", "prov/m:low"}, "suffix overrides")
-	eq(t, buildChildArgs(a, "prov/m"), []string{"--print", "--model", "prov/m", "--thinking", "high"}, "no suffix")
-	eq(t, buildChildArgs(a, "prov/m:latest"), []string{"--print", "--model", "prov/m:latest", "--thinking", "high"}, "not a level")
+	eq(t, buildChildArgs(a, "prov/m:low"), []string{"--model", "prov/m:low"}, "suffix overrides")
+	eq(t, buildChildArgs(a, "prov/m"), []string{"--model", "prov/m", "--thinking", "high"}, "no suffix")
+	eq(t, buildChildArgs(a, "prov/m:latest"), []string{"--model", "prov/m:latest", "--thinking", "high"}, "not a level")
 }
 
 func TestChildEnvironmentDropsTheParentsInternals(t *testing.T) {
@@ -220,13 +262,13 @@ func TestCancelWhileWaitingForASlot(t *testing.T) {
 }
 
 func TestRealChildAnswerIsStdout(t *testing.T) {
-	res, err := execChild(nil, helperRequest(t, "Task: hi", "PISUB_ECHO_STDIN=1", "PISUB_OUT= done", "PISUB_ERR=[pig] a warning"), time.Second)
+	res, err := rpcChild(nil, helperRequest(t, "Task: hi", "PISUB_ECHO_STDIN=1", "PISUB_OUT= done", "PISUB_ERR=[pig] a warning"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	eq(t, res, childResult{Stdout: "stdin:Task: hi done", Stderr: "[pig] a warning", Exit: 0}, "stdout is the answer, stderr apart")
 
-	res, err = execChild(nil, helperRequest(t, "", "PISUB_OUT=partial", "PISUB_ERR=boom", "PISUB_EXIT=3"), time.Second)
+	res, err = rpcChild(nil, helperRequest(t, "", "PISUB_OUT=partial", "PISUB_ERR=boom", "PISUB_EXIT=3"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +276,7 @@ func TestRealChildAnswerIsStdout(t *testing.T) {
 
 	req := helperRequest(t, "")
 	req.Bin = filepath.Join(t.TempDir(), "no-such-pig")
-	if _, err := execChild(nil, req, time.Second); err == nil {
+	if _, err := rpcChild(nil, req); err == nil {
 		t.Error("a missing program is an error")
 	}
 }
@@ -244,7 +286,7 @@ func TestRealChildRunsWhereAndWithWhatItIsGiven(t *testing.T) {
 	dir := tmp(t)
 	req.Cwd = dir
 	req.Env = append(req.Env, "PISUB_PIDFILE=pid.txt", "PISUB_OUT=x")
-	if _, err := execChild(nil, req, time.Second); err != nil {
+	if _, err := rpcChild(nil, req); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "pid.txt")); err != nil {
@@ -260,7 +302,7 @@ func TestRealChildRunsWhereAndWithWhatItIsGiven(t *testing.T) {
 		}
 	}
 	req.Env = env
-	res, err := execChild(nil, req, time.Second)
+	res, err := rpcChild(nil, req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +322,7 @@ func TestRealChildOutputIsBounded(t *testing.T) {
 		{"é", strconv.Itoa(150 * 1024), "[TRUNCATED: showing first 1 of 1 lines, 200.0KB of 300.0KB]\n", 60 + 200*1024},
 		{"aé", strconv.Itoa(100 * 1024), "[TRUNCATED: showing first 1 of 1 lines, 200.0KB of 300.0KB]\n", 204859}, // the bound falls inside an é
 	} {
-		res, err := execChild(nil, helperRequest(t, "", "PISUB_OUT="+c.out, "PISUB_REPEAT="+c.repeat), time.Second)
+		res, err := rpcChild(nil, helperRequest(t, "", "PISUB_OUT="+c.out, "PISUB_REPEAT="+c.repeat))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -288,7 +330,7 @@ func TestRealChildOutputIsBounded(t *testing.T) {
 			t.Errorf("%q x %s: %.80q (%d bytes)", c.out, c.repeat, res.Stdout, len(res.Stdout))
 		}
 	}
-	res, err := execChild(nil, helperRequest(t, "", "PISUB_ERR="+strings.Repeat("e", 100*1024), "PISUB_EXIT=1"), time.Second)
+	res, err := rpcChild(nil, helperRequest(t, "", "PISUB_ERR="+strings.Repeat("e", 100*1024), "PISUB_EXIT=1"))
 	if err != nil {
 		t.Fatal(err)
 	}

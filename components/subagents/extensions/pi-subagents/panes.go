@@ -181,12 +181,10 @@ func panesEnabled(s subagentSettings, getenv func(string) string, goos string) b
 		getenv("HC_TERMINAL_SOCKET") != "" && getenv("HC_TERMINAL_ID") != ""
 }
 
-// paneArgs turns a print-mode child's argv into an interactive one: the leading --print goes, the session is pinned so
-// its transcript can be found, and the prompt follows "--".
+// paneArgs turns a hidden child's argv into an interactive one: the session is pinned so its transcript can be found,
+// and the prompt follows "--". The argv carries no mode of its own — rpcChild hands it to rpcclient, which runs the
+// child with `--mode rpc`, and a pane child runs the TUI instead.
 func paneArgs(args []string, sessionDir, sessionID, prompt string) []string {
-	if len(args) > 0 && args[0] == "--print" {
-		args = args[1:]
-	}
 	out := append([]string{}, args...)
 	return append(out, "--session-dir", sessionDir, "--session-id", sessionID, "--", prompt)
 }

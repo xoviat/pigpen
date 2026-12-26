@@ -11,12 +11,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 	"unicode/utf8"
 )
 
 // Running a subagent is an addition of the Go port. The original runs child Pi sessions through its executor and its
-// scripted workflows; the port starts a child `pig --print` process per agent, as PiG's own subagents do.
+// scripted workflows; the port starts a child `pig --mode rpc` process per agent, as PiG's own subagents do, and
+// drives it with PiG's rpcclient (rpc.go): the prompt and the steer are RPC commands, the answer is the run's last
+// assistant message, and the process is stopped once the run settles.
 
 const (
 	// maxChildren is the original's MAX_CONCURRENCY: no more children run at once, whatever the model asks for in one turn.
@@ -28,14 +29,13 @@ const (
 	outputMaxLines = 5000
 	// stderrTail is how much of a child's stderr is kept to explain a failure.
 	stderrTail = 8 * 1024
-	// killGrace is how long a cancelled child has to stop after SIGTERM before it is killed.
-	killGrace = 5 * time.Second
 )
 
 // childRequest is one child process: the program, its arguments, what it reads on stdin, where it runs and its whole
 // environment. OnOutput (optional) is called with the answer so far when the child produces output: the fleet views
 // show it live and as activity. OnSession (optional) is called when the child's session file is pinned (a pane child
-// pins its own).
+// pins its own). OnSteerer (optional) is called with the child's steer channel while it runs: a steer joins the
+// child's running turn through it, and it is cleared when the child ends.
 type childRequest struct {
 	Bin       string
 	Args      []string
@@ -44,6 +44,7 @@ type childRequest struct {
 	Env       []string
 	OnOutput  func(stdout string)
 	OnSession func(dir, id string)
+	OnSteerer func(steerer childSteerer)
 }
 
 // childResult is what a child gave back: its answer (stdout, bounded), the end of its stderr, its exit code and, when it
@@ -57,71 +58,23 @@ type childResult struct {
 
 var errCancelled = errors.New("cancelled")
 
-var runChild = func(done <-chan struct{}, req childRequest) (childResult, error) {
-	return execChild(done, req, killGrace)
+// childSteerer is a running child's steer channel (rpc.go): the steer command joins a message to the child's running
+// turn without interrupting it, which is what the parent link's steer op used to ask the child's extension to do.
+type childSteerer interface {
+	Steer(message string) error
 }
 
-// execChild runs one child to its end, or until done closes: then the child gets SIGTERM and, after grace, is killed.
-// The child dies with this process (Linux: the parent-death signal), so a killed host leaves no child behind.
-func execChild(done <-chan struct{}, req childRequest, grace time.Duration) (childResult, error) {
-	cmd := exec.Command(req.Bin, req.Args...)
-	cmd.Dir = req.Cwd
-	cmd.Env = req.Env
-	if cmd.Env == nil {
-		cmd.Env = []string{}
-	}
-	cmd.Stdin = strings.NewReader(req.Stdin)
-	stdout := &headWriter{max: outputMaxBytes}
-	stderr := &tailWriter{max: stderrTail}
-	notify := func() {
-		if req.OnOutput != nil {
-			req.OnOutput(stdout.text()) // the fleet views show the child's answer as it grows
-		}
-	}
-	stdout.onWrite, stderr.onWrite = notify, notify
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-	configureChild(cmd)
-	unlock := lockThread()
-	defer unlock()
-	if err := cmd.Start(); err != nil {
-		return childResult{}, err
-	}
-	waited := make(chan error, 1)
-	go func() { waited <- cmd.Wait() }()
-	var err error
-	cancelled := false
-	select {
-	case err = <-waited:
-	case <-done:
-		cancelled = true
-		terminate(cmd.Process)
-		select {
-		case err = <-waited:
-		case <-time.After(grace):
-			_ = cmd.Process.Kill()
-			err = <-waited
-		}
-	}
-	res := childResult{Stdout: stdout.text(), Stderr: strings.TrimSpace(stderr.String())}
-	if cancelled {
-		return res, errCancelled
-	}
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
-		res.Exit = ee.ExitCode()
-		return res, nil
-	}
-	return res, err
+var runChild = func(done <-chan struct{}, req childRequest) (childResult, error) {
+	return rpcChild(done, req)
 }
 
 // headWriter keeps the first max bytes and counts the whole stream.
 type headWriter struct {
-	mu      sync.Mutex
-	max     int
-	head    []byte
-	total   int
-	lines   int
-	onWrite func()
+	mu    sync.Mutex
+	max   int
+	head  []byte
+	total int
+	lines int
 }
 
 func (w *headWriter) Write(p []byte) (int, error) {
@@ -135,9 +88,6 @@ func (w *headWriter) Write(p []byte) (int, error) {
 		w.head = append(w.head, p[:room]...)
 	}
 	w.mu.Unlock()
-	if w.onWrite != nil { // outside the lock: the listener reads this writer's text
-		w.onWrite()
-	}
 	return len(p), nil
 }
 
@@ -176,10 +126,9 @@ func formatBytes(n int) string {
 
 // tailWriter keeps the last max bytes.
 type tailWriter struct {
-	mu      sync.Mutex
-	max     int
-	buf     []byte
-	onWrite func()
+	mu  sync.Mutex
+	max int
+	buf []byte
 }
 
 func (w *tailWriter) Write(p []byte) (int, error) {
@@ -189,9 +138,6 @@ func (w *tailWriter) Write(p []byte) (int, error) {
 		w.buf = append([]byte(nil), w.buf[len(w.buf)-w.max:]...)
 	}
 	w.mu.Unlock()
-	if w.onWrite != nil { // outside the lock: the listener reads this writer's text
-		w.onWrite()
-	}
 	return len(p), nil
 }
 
@@ -253,12 +199,13 @@ func effectiveModel(a *AgentConfig, modelOverride string) string {
 	return ""
 }
 
-// buildChildArgs is the child's command line: print mode and what the agent definition pins (model, thinking, tools,
-// system prompt, extensions). Without `extensions` the child discovers extensions as the original's background child (its
+// buildChildArgs is the child's command line: what the agent definition pins (model, thinking, tools, system prompt,
+// extensions). Without `extensions` the child discovers extensions as the original's background child (its
 // own process) does: a model provider (and its login) comes from one. The task is not an argument: it travels on stdin
-// (childPrompt).
+// (childPrompt). The mode is not an argument either: rpcChild gives the argv to rpcclient, which runs the child with
+// `--mode rpc`, and paneArgs turns the same argv into an interactive one.
 func buildChildArgs(a *AgentConfig, modelOverride string) []string {
-	args := []string{"--print"}
+	args := []string{}
 	model := effectiveModel(a, modelOverride)
 	if model != "" {
 		args = append(args, "--model", model)
@@ -467,6 +414,8 @@ func runAgent(done <-chan struct{}, cwd string, a *AgentConfig, task, model stri
 // runStep holds a child slot for one step and records its outcome.
 func runStep(done <-chan struct{}, run *runRecord, st *stepRecord, req childRequest, panes paneRunner) (string, error) {
 	req.OnOutput, req.OnSession = st.touchLive, st.pinSession
+	req.OnSteerer = run.setSteerer // a steer joins this child's running turn while it runs, and only then
+	defer run.setSteerer(nil)      // the channel dies with the child, so a later steer cannot reach a dead one
 	if _, dir, id := run.getLaunch(); dir != "" {
 		st.pinSession(dir, id) // hidden children pin here; a pane child pins through OnSession
 	}

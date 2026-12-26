@@ -41,7 +41,7 @@ func TestCancelStopsTheChild(t *testing.T) {
 	done := make(chan struct{})
 	errc := make(chan error, 1)
 	go func() {
-		_, err := execChild(done, helperRequest(t, "", "PISUB_PIDFILE="+pidfile, "PISUB_SLEEP=60"), time.Minute)
+		_, err := rpcChild(done, helperRequest(t, "", "PISUB_PIDFILE="+pidfile, "PISUB_SLEEP=60"))
 		errc <- err
 	}()
 	pid := childPid(t, pidfile)
@@ -66,7 +66,7 @@ func TestCancelKillsAStubbornChild(t *testing.T) {
 	done := make(chan struct{})
 	errc := make(chan error, 1)
 	go func() {
-		_, err := execChild(done, helperRequest(t, "", "PISUB_PIDFILE="+pidfile, "PISUB_SLEEP=60", "PISUB_IGNORE_TERM=1"), 300*time.Millisecond)
+		_, err := rpcChild(done, helperRequest(t, "", "PISUB_PIDFILE="+pidfile, "PISUB_SLEEP=60", "PISUB_IGNORE_TERM=1"))
 		errc <- err
 	}()
 	pid := childPid(t, pidfile)

@@ -301,17 +301,7 @@ func TestDeadlineEndsTheRunWithTheTimeoutText(t *testing.T) {
 func TestAsyncDeadlineCheckpointSteersTheRunningChild(t *testing.T) {
 	fleet.reset()
 	t.Cleanup(fleet.reset)
-	t.Cleanup(closeSessionLink)
 	blockingRunner(t)
-	startSessionLink("checkpoint-link")
-	applied := make(chan string, 4)
-	go serveParentLink("checkpoint-link", "child-9", func(op string, req map[string]any) error {
-		if op == "steer" {
-			message, _ := req["message"].(string)
-			applied <- message
-		}
-		return nil
-	})
 	run := fleet.beginRun("single", "scout", "t", "/work")
 	run.setLaunchOptions(2_000, 1_000, "") // the steer is due 1s after launch, the deadline 2s after
 	result := make(chan error, 1)
@@ -320,16 +310,8 @@ func TestAsyncDeadlineCheckpointSteersTheRunningChild(t *testing.T) {
 		result <- err
 	}()
 	waitState(t, run, stateRunning)
-	run.steps[0].pinSession("d", "child-9")
-	deadline := time.Now().Add(3 * time.Second)
-	for sendToChild("child-9", map[string]any{"op": "ping"}) != nil {
-		if time.Now().After(deadline) {
-			t.Fatalf("the child never connected to the parent link: %v", sendToChild("child-9", map[string]any{"op": "ping"}))
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
 	select {
-	case message := <-applied:
+	case message := <-steeredMessages:
 		for _, want := range []string{
 			"Deadline checkpoint from the runner",
 			"this run is killed in about 1 seconds",

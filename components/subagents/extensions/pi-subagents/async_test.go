@@ -17,11 +17,17 @@ import (
 // sdkContext is the unused action context in these tests.
 func sdkContext() sdk.Context { return sdk.Context{} }
 
-// blockingRunner is a fake child that runs until its done closes, like a real one.
+// steeredMessages is what the fake child's steer channel received: a test that steers a running child reads the
+// message here, the way the runner delivers it to a real child over its RPC channel (rpc.go).
+var steeredMessages = make(chan string, 8)
+
+// blockingRunner is a fake child that runs until its done closes, like a real one. It hands over a steer channel as
+// rpcChild does, so a steer reaches it while it runs.
 func blockingRunner(t *testing.T) *[]childRequest {
 	t.Helper()
 	old := runChild
 	t.Cleanup(func() { runChild = old })
+	steeredMessages = make(chan string, 8)
 	var mu sync.Mutex
 	var got []childRequest
 	runChild = func(done <-chan struct{}, req childRequest) (childResult, error) {
@@ -30,6 +36,9 @@ func blockingRunner(t *testing.T) *[]childRequest {
 		mu.Unlock()
 		if req.OnOutput != nil {
 			req.OnOutput("hi")
+		}
+		if req.OnSteerer != nil {
+			req.OnSteerer(fakeSteerer{steeredMessages})
 		}
 		<-done
 		return childResult{}, errCancelled
@@ -201,27 +210,30 @@ func TestAsyncRunCompletionsAreDelivered(t *testing.T) {
 	eq(t, got[1].display, true, "a failure is displayed")
 }
 
-// A steer delivered over the parent link (link.go) joins the child's running turn at the host's next safe point: the
-// turn is never interrupted and loses nothing in flight, and its answer is delivered as the steer reply.
+// fakeSteerer is a running child's steer channel (childSteerer) for a test whose child is a fake: it records the
+// message the way the real one hands it to the child's RPC steer command.
+type fakeSteerer struct {
+	applied chan string
+}
+
+func (s fakeSteerer) Steer(message string) error {
+	s.applied <- message
+	return nil
+}
+
+// A steer delivered over the child's RPC channel (rpc.go) joins the child's running turn: the turn is never
+// interrupted and loses nothing in flight, and its answer is delivered as the steer reply.
 func TestSteerDeliversToTheRunningTurn(t *testing.T) {
 	fleet.reset()
 	t.Cleanup(fleet.reset)
-	t.Cleanup(closeSessionLink)
 	notices := captureCompletions(t)
-	startSessionLink("link-deliver")
 	applied := make(chan string, 4)
-	go serveParentLink("link-deliver", "child-1", func(op string, req map[string]any) error {
-		if op == "steer" {
-			message, _ := req["message"].(string)
-			applied <- message
-		}
-		return nil
-	})
 	old := runChild
 	t.Cleanup(func() { runChild = old })
 	release := make(chan struct{})
 	runChild = func(done <-chan struct{}, req childRequest) (childResult, error) {
 		req.OnOutput("working")
+		req.OnSteerer(fakeSteerer{applied}) // the child hands over its steer channel while it runs, as rpcChild does
 		select {
 		case <-release:
 			return childResult{Stdout: "all done"}, nil
@@ -231,20 +243,12 @@ func TestSteerDeliversToTheRunningTurn(t *testing.T) {
 	}
 	run := startAsyncRun("/work", &AgentConfig{Name: "scout"}, "t", "")
 	waitState(t, run, stateRunning)
-	run.steps[0].pinSession("d", "child-1")
-	deadline := time.Now().Add(2 * time.Second)
-	for sendToChild("child-1", map[string]any{"op": "ping"}) != nil {
-		if time.Now().After(deadline) {
-			t.Fatalf("the child never connected to the parent link: %v", sendToChild("child-1", map[string]any{"op": "ping"}))
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
 	out, err := actions["steer"].run(sdkContext(), map[string]any{"id": run.id, "message": "hold that thought"})
 	eq(t, err, nil, "steer")
 	if !strings.Contains(out.(explicitOK).Content, "Steering delivered for run "+run.id) {
 		t.Errorf("steer: %v", out)
 	}
-	eq(t, <-applied, "hold that thought", "the link carried the message into the running turn")
+	eq(t, <-applied, "hold that thought", "the steer channel carried the message into the running turn")
 	eq(t, len(run.steps), 1, "no new turn")
 	eq(t, run.steps[0].state, stateRunning, "the running turn is undisturbed")
 
@@ -254,7 +258,7 @@ func TestSteerDeliversToTheRunningTurn(t *testing.T) {
 	eq(t, got[0].display, true, "a steer reply is displayed")
 }
 
-// A steer the link cannot deliver queues the message for the run's next turn: the current turn continues undisturbed
+// A steer a child cannot receive queues the message for the run's next turn: the current turn continues undisturbed
 // (the port's steer no longer interrupts a turn and loses what is in flight).
 func TestSteerQueuesTheNextTurnWithoutInterrupting(t *testing.T) {
 	fleet.reset()
@@ -337,7 +341,7 @@ func TestSteeringReceiptLooksLikeTheOriginal(t *testing.T) {
 }
 
 func TestContinuationRequestKeepsTheSessionAndTheSystemPrompt(t *testing.T) {
-	base := childRequest{Bin: "pig", Args: []string{"--print", "--system-prompt", "You help.", "--session-dir", "d", "--session-id", "i"}, Stdin: "Task: t", Cwd: "/w", Env: []string{"X=1"}}
+	base := childRequest{Bin: "pig", Args: []string{"--system-prompt", "You help.", "--session-dir", "d", "--session-id", "i"}, Stdin: "Task: t", Cwd: "/w", Env: []string{"X=1"}}
 	req := continuationRequest(base, "do the next thing")
 	eq(t, req.Args, base.Args, "the prompt flags stay: the session file does not store the prompt")
 	eq(t, req.Stdin, "do the next thing", "the message replaces the task")

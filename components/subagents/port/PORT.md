@@ -70,13 +70,13 @@ takes what can be checked against the original by running it, and one execution 
   batch into one grouped message, while failures, pauses and stops flush the batch and go at once). Divergence: the
   port renders every notice in the transcript (the original's display rule keeps a plain background success out of it),
   each as one compact `● …` line (`notify.go`'s notifyRenderer, the pig-bg-tasks rendering). `steer` delivers
-  mid-turn like the original: over the parent link (link.go — the agreed OS socket between a session and its children,
-  both ends this extension) the child's host queues the message at the running turn's next safe point, so the turn is
-  never interrupted and nothing in flight is lost. Its `mode` (`steer` | `follow_up` | `auto`, the original's
-  normalizeSteerDeliveryMode) is honored: `follow_up` always queues the message for the run's next turn, and so does a
-  steer no link can deliver. The receipt is the original's steeringReceipt and states delivered or queued — and when
-  the link itself could not deliver, the queued receipt also carries the reason (the port records the link's failure
-  instead of dropping it); a steered
+  mid-turn like the original: over the child's own RPC channel (rpc.go — the `steer` command of the `pig --mode rpc`
+  process the port starts and drives with PiG's `coding/rpcclient`) the child's host queues the message at the running
+  turn's next safe point, so the turn is never interrupted and nothing in flight is lost. Its `mode` (`steer` |
+  `follow_up` | `auto`, the original's normalizeSteerDeliveryMode) is honored: `follow_up` always queues the message
+  for the run's next turn, and so does a child that cannot receive it. The receipt is the original's steeringReceipt
+  and states delivered or queued — and when the child itself could not receive it, the queued receipt also carries the
+  reason (the port records the failure instead of dropping it); a steered
   turn's answer is delivered as its steer reply notification (a port addition: the original has no per-turn reply).
   A child that needs direction mid-run asks for it (contact.go, a port addition — PiG has no intercom):
   `contact_supervisor {message}`, declared only in a delegated child where it works, opens a SECOND connection to the
@@ -151,7 +151,8 @@ takes what can be checked against the original by running it, and one execution 
   `fork_host_test.go` and `runopts_host_test.go`.
 
 **An addition, not a port: running.** The original runs a child through its own executor, scripted workflows and (in
-Pi) in-process child sessions. The port starts a child `pig --print` with the agent's model, thinking,
+Pi) in-process child sessions. The port starts a child `pig --mode rpc` — driven by PiG's `coding/rpcclient`, so the
+prompt and the steer are RPC commands and the answer is the run's last assistant message — with the agent's model, thinking,
 tools and system prompt (`--system-prompt` or `--append-system-prompt` by `systemPromptMode`). The child discovers extensions as
 the original's background child, which runs in its own process, does: a provider extension, and the login it brings, is
 what lets the child reach a provider-qualified model. (The original's foreground child runs in the parent's process and
@@ -203,7 +204,7 @@ child process, the fake host) and shown live in tmux (`port/demo`). What keeps i
 
 **An addition, not a port: panes in Herdr Desktop.** With `subagents.herdrPanes` set, in a Herdr Desktop terminal (not on Windows),
 a child runs as an interactive `pig` in a herdr-core terminal labelled with the parent's space and tab, not as a hidden
-`pig --print`. The tool waits for the child's first turn to end, reads its last assistant message from the session file
+`pig --mode rpc` child. The tool waits for the child's first turn to end, reads its last assistant message from the session file
 (pinned with `--session-dir` and `--session-id`) and ends the child and its pane. herdr-core is told "not to type notes about the child into the parent". A `blocked` child waits for the person, with one notification per block. When herdr-core cannot be reached, or the
 task is over 100 KiB, the call falls back to the hidden child with a warning. The original has no such mode. In a pane the task is an argument after `--`, not stdin, so the stdin bullet above does not hold there; the 4-child cap and the environment filtering (`PIG_EXT_*`, `PIG_HARNESS_*`, and `HC_*` for a pane) still apply.
 
@@ -314,7 +315,7 @@ design for the same job. What each has:
 | Chains | `.chain.md` / `.chain.json` files, run as scripted workflows | **`dispatch_chain` over `agents/chains.yaml`** and `/chain`: sequential, each output threaded into the next step as `## Input`; durable run manifests, resume, human requests between steps |
 | Parallel | parallel and dynamic fan-out inside workflows | `dispatch_subagents` (up to 6 agent/task pairs) and **`dispatch_team` over `agents/teams.yaml`**: named teams, 6 at once |
 | Member resolution | agent name against the discovered definitions | **piglet first: `pig --piglet <name>` if a piglet of that name exists, else the agent file** |
-| Child process | Pi child sessions (in-process or process), depth limit 2 | `pig --print` with `PIG_SUBAGENT=1`; a warning after 2 minutes without output, killed at its timeout or on cancel; the extension registers no dispatch tool inside a child |
+| Child process | Pi child sessions (in-process or process), depth limit 2 | `pig --mode rpc` (via `coding/rpcclient`) with `PIG_SUBAGENT=1`; a warning after 2 minutes without output, killed at its timeout or on cancel; the extension registers no dispatch tool inside a child |
 | Views | fleet, status widgets, async widget | agent view with grid, zoom and panes; interactive runs in a herdr or tmux tab |
 
 **Features the original lacks that the owner's has, to add as a PiG layer on top of this port:**

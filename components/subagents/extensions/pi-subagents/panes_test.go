@@ -62,7 +62,7 @@ func TestPanesEnabled(t *testing.T) {
 }
 
 func TestPaneArgs(t *testing.T) {
-	eq(t, paneArgs([]string{"--print", "--model", "p/m", "--print-x"}, "/d", "id", "Task: t"),
+	eq(t, paneArgs([]string{"--model", "p/m", "--print-x"}, "/d", "id", "Task: t"),
 		[]string{"--model", "p/m", "--print-x", "--session-dir", "/d", "--session-id", "id", "--", "Task: t"}, "args")
 }
 
@@ -184,7 +184,7 @@ func newPaneRig(t *testing.T, parentLabels map[string]any, script []string, answ
 		r.notes, r.levels = append(r.notes, m), append(r.levels, l)
 		mu.Unlock()
 	}}
-	r.req = childRequest{Bin: "pig", Args: []string{"--print", "--no-extensions"}, Stdin: "Task: t", Cwd: "/w", Env: []string{"PIG_SUBAGENT=1", "HC_TERMINAL_ID=t1"}}
+	r.req = childRequest{Bin: "pig", Args: []string{"--no-extensions"}, Stdin: "Task: t", Cwd: "/w", Env: []string{"PIG_SUBAGENT=1", "HC_TERMINAL_ID=t1"}}
 	return r
 }
 

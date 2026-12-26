@@ -129,28 +129,29 @@ func notifyTurnEnd(run *runRecord) {
 	completions.deliver(n)
 }
 
-// steerMessage delivers the model's message to a run's child (the original's steer action). A child reached over the
-// parent link (link.go) receives it in its running turn — the host queues it at the next safe point, so the turn is
-// never interrupted and nothing in flight is lost. mode "follow_up" always queues the message for the run's next turn
-// instead; so does a steer the link cannot deliver. The receipt states which happened, as the original's does. A run
-// that can neither be reached now nor continued later (no pinned session — a pane child, an in-memory run) is refused
-// up front: a queued message there could only fail when it drained, overwriting the completion notice on the way.
+// steerMessage delivers the model's message to a run's child (the original's steer action). A child that is running
+// is steered over its own RPC channel (rpc.go): the message joins its running turn at the host's next safe point, so
+// the turn is never interrupted and nothing in flight is lost — what the parent link's steer op used to ask the
+// child's extension to do for it. mode "follow_up" always queues the message for the run's next turn instead; so
+// does a child that cannot be reached. The receipt states which happened, as the original's does. A run with no child
+// running and no pinned session is refused up front: a queued message there could only fail when it drained,
+// overwriting the completion notice on the way.
 func steerMessage(run *runRecord, message, mode string) (string, error) {
 	var undelivered error
 	if mode != "follow_up" {
-		if sid := run.runningChildSession(); sid != "" {
-			if err := sendToChild(sid, map[string]any{"op": "steer", "message": message}); err == nil {
+		if steerer := run.steerChannel(); steerer != nil {
+			if err := steerer.Steer(message); err == nil {
 				run.markSteerReply()
 				return steeringReceipt(message, fmt.Sprintf("Steering delivered for run %s: the message joins its running turn at the next safe point; the turn is not interrupted.", run.id)), nil
 			} else {
-				undelivered = err // the queued receipt below says the link could not deliver it, and why
+				undelivered = err // the queued receipt below says the child could not receive it, and why
 			}
 		}
 	}
 	_, dir, id := run.getLaunch()
 	if dir == "" || id == "" {
 		if undelivered != nil {
-			return "", fmt.Errorf("Run '%s' has no child session file to steer: the link could not deliver it: %v", run.id, undelivered)
+			return "", fmt.Errorf("Run '%s' has no child session file to steer: the child could not receive it: %v", run.id, undelivered)
 		}
 		return "", fmt.Errorf("Run '%s' has no child session file to steer.", run.id)
 	}
@@ -163,7 +164,7 @@ func steerMessage(run *runRecord, message, mode string) (string, error) {
 	}
 	body := fmt.Sprintf("%s for run %s: its current turn continues undisturbed; the message runs as the next turn.", label, run.id)
 	if undelivered != nil {
-		body += fmt.Sprintf(" The link could not deliver it: %v.", undelivered)
+		body += fmt.Sprintf(" The child could not receive it: %v.", undelivered)
 	}
 	return steeringReceipt(message, body), nil
 }

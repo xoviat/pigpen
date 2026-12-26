@@ -1,8 +1,9 @@
 package pi_subagents
 
 // The parent link: the agreed OS socket between a session and the children it delegates. It is a generic channel for
-// parent↔child communication — its first operation is steer delivery (the message joins the child's running turn at the
-// host's next safe point; the turn is never interrupted) — and other coordination rides the same socket. Both ends are
+// parent↔child communication — the event bridge rides it (event_bridge.go), and a child's question rides a second
+// connection of its own (contact.go) — and other coordination rides the same socket. A running child is steered over
+// its own RPC channel instead (rpc.go), so steer is not an operation of this link. Both ends are
 // this extension: the parent session listens at the agreed path, a delegated child dials it (PIG_PARENT_SESSION is all
 // the child carries; the location is agreed on, never passed) and names itself with its own session id, so the parent
 // routes each operation to the right child.

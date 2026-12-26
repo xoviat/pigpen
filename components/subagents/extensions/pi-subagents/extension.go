@@ -183,12 +183,11 @@ func Extension() *sdk.Extension {
 			startSessionLink(id) // this session's children talk to it over the parent link (link.go)
 		}
 		if parent := os.Getenv("PIG_PARENT_SESSION"); parent != "" {
-			// this process is a delegated child: serve the parent link's operations on its own session
+			// this process is a delegated child: serve the parent link's operations on its own session. A steer is not
+			// one of them — a running child is steered over its own RPC channel (rpc.go) — so the link carries the
+			// bridge's events and nothing else.
 			go serveParentLink(parent, parentSessionIDFor(), func(op string, req map[string]any) error {
 				switch op {
-				case "steer":
-					message, _ := req["message"].(string)
-					return ctx.SendUserMessage(message, "steer") // the host queues it at the turn's next safe point
 				case "event":
 					// a parent's bridge event (event_bridge.go): re-emit it on this session's bus. An event that names no
 					// channel, or one this bus refuses, is dropped like every bridge event that cannot be delivered.

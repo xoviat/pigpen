@@ -96,7 +96,7 @@ func TestSingleRunThroughTheTool(t *testing.T) {
 	}
 	req := (*calls)[0]
 	eq(t, req.Cwd, filepath.Join(cwd, "sub"), "a relative cwd is the session's")
-	eq(t, req.Args[:3], []string{"--print", "--model", "p/m:low"}, "model override, its thinking")
+	eq(t, req.Args[:2], []string{"--model", "p/m:low"}, "model override, its thinking")
 	eq(t, req.Stdin, "Task: build", "stdin")
 
 	_, failure = h.Tool("subagent", map[string]any{"agent": "helper", "task": "t", "cwd": "nope"})
@@ -190,13 +190,13 @@ func TestModelSettingsThroughTheTool(t *testing.T) {
 
 	_, failure := h.Tool("subagent", map[string]any{"agent": "def", "task": "t"})
 	eq(t, failure, "", "failure")
-	eq(t, (*calls)[0].Args[:5], []string{"--print", "--model", "p/role", "--thinking", "off"}, "the role's override")
+	eq(t, (*calls)[0].Args[:4], []string{"--model", "p/role", "--thinking", "off"}, "the role's override")
 	_, failure = h.Tool("subagent", map[string]any{"agent": "def", "task": "t", "model": "p/call"})
 	eq(t, failure, "", "failure")
-	eq(t, (*calls)[1].Args[:5], []string{"--print", "--model", "p/call", "--thinking", "off"}, "a per-call model wins")
+	eq(t, (*calls)[1].Args[:4], []string{"--model", "p/call", "--thinking", "off"}, "a per-call model wins")
 	_, failure = h.Tool("subagent", map[string]any{"agent": "other", "task": "t"})
 	eq(t, failure, "", "failure")
-	eq(t, (*calls)[2].Args[:3], []string{"--print", "--model", "p/default"}, "the default for an agent without its own")
+	eq(t, (*calls)[2].Args[:2], []string{"--model", "p/default"}, "the default for an agent without its own")
 
 	raw, failure := h.Tool("subagent", map[string]any{"action": "get", "agent": "def"})
 	eq(t, failure, "", "get")

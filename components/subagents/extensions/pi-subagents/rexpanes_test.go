@@ -172,7 +172,7 @@ func newRexRig(t *testing.T, script []string, answer string) *rexRig {
 	r.host = &rexHost{bin: "/rex/bin/rex", session: "session:s", parent: "block:p", notify: func(m, l string) {
 		r.notes, r.levels = append(r.notes, m), append(r.levels, l) // called outside rexCLI: no lock held
 	}}
-	r.req = childRequest{Bin: "pig", Args: []string{"--print", "--no-extensions"}, Stdin: "Task: t", Cwd: "/w", Env: []string{"PIG_SUBAGENT=1", "REX_BLOCK=block:p"}}
+	r.req = childRequest{Bin: "pig", Args: []string{"--no-extensions"}, Stdin: "Task: t", Cwd: "/w", Env: []string{"PIG_SUBAGENT=1", "REX_BLOCK=block:p"}}
 	return r
 }
 

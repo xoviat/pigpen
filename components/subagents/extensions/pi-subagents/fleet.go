@@ -93,7 +93,8 @@ type runRecord struct {
 	deadlineStop    chan struct{}
 	timedOut        bool
 	childReq        childRequest
-	sessionDir      string // where the child's session file lives (hidden children), for steer and resume
+	steerer         childSteerer // the running child's steer channel (rpc.go), under ctrlMu: nil while no child runs
+	sessionDir      string       // where the child's session file lives (hidden children), for steer and resume
 	sessionID       string
 	resumedFrom     string
 	noticeSent      bool // the settle notification for the current turns went out (notify.go)
@@ -131,6 +132,21 @@ func (r *runRecord) currentDone() <-chan struct{} {
 	r.ctrlMu.Lock()
 	defer r.ctrlMu.Unlock()
 	return r.done
+}
+
+// setSteerer binds the running child's steer channel, or clears it when the child ends: runStep hands it to the child
+// through childRequest.OnSteerer, and a steer reaches a child only while that channel is set.
+func (r *runRecord) setSteerer(steerer childSteerer) {
+	r.ctrlMu.Lock()
+	defer r.ctrlMu.Unlock()
+	r.steerer = steerer
+}
+
+// steerChannel is the running child's steer channel, or nil when no child is running (a pane child, a settled run).
+func (r *runRecord) steerChannel() childSteerer {
+	r.ctrlMu.Lock()
+	defer r.ctrlMu.Unlock()
+	return r.steerer
 }
 
 // terminatedState is the state a cancelled step takes for this run.

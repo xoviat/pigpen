@@ -29,7 +29,7 @@ func TestModelSettings(t *testing.T) {
 	eq(t, []any{own.Model, own.Thinking}, []any{"p/own", false}, "the definition's model, and thinking off, win over the defaults")
 	bare := d.apply(AgentConfig{Name: "other"})
 	eq(t, []any{bare.Model, bare.Thinking}, []any{"p/default", "low"}, "the defaults fill what the definition leaves unset")
-	eq(t, buildChildArgs(&scout, ""), []string{"--print", "--model", "p/cheap", "--thinking", "off"}, "the child gets them")
+	eq(t, buildChildArgs(&scout, ""), []string{"--model", "p/cheap", "--thinking", "off"}, "the child gets them")
 
 	eq(t, subagentSettings{}.apply(AgentConfig{Name: "a"}).Thinking, nil, "without a default, thinking stays unset")
 

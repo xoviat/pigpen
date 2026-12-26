@@ -9,7 +9,7 @@ import (
 // `defaultSubagentOnlyExtensions` settings, applied to the port's child command line.
 
 func TestChildExtensionArgs(t *testing.T) {
-	base := []string{"--print"}
+	base := []string{}
 	eq(t, buildChildArgs(&AgentConfig{Name: "a", SubagentOnlyExtensions: []string{"/x.ts"}}, ""), append(base, "--extension", "/x.ts"), "child-only extensions keep discovery")
 	eq(t, buildChildArgs(&AgentConfig{Name: "a", Extensions: []string{}}, ""), append(base, "--no-extensions"), "an empty list loads nothing")
 	eq(t, buildChildArgs(&AgentConfig{Name: "a", Extensions: []string{"/p.ts", "npm:q"}, SubagentOnlyExtensions: []string{"/p.ts", "/c.ts"}}, ""),
